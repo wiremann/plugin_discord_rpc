@@ -26,6 +26,7 @@ use wiremann_plugin_api::{
 };
 
 const PLUGIN_ID: &str = "org.wiremann.discord-rpc";
+const PRESENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
 struct DiscordRpcPlugin {
     state: Arc<PluginState>,
@@ -418,6 +419,7 @@ fn run_worker(
     let mut client: Option<DiscordIpcClient> = None;
     let mut connected_application_id = String::new();
     let mut last_presence: Option<Presence> = None;
+    let mut last_update_at: Option<Instant> = None;
     let mut retry_at = Instant::now();
     let mut saw_playback_event = false;
 
@@ -525,17 +527,24 @@ fn run_worker(
         }
 
         let presence = make_presence(active, playback_state);
-        if last_presence.as_ref() == Some(&presence) {
+        if last_presence.as_ref() == Some(&presence)
+            && last_update_at
+                .is_some_and(|updated| updated.elapsed() < PRESENCE_REFRESH_INTERVAL)
+        {
             continue;
         }
         let update = client
             .as_mut()
             .map(|discord_client| set_presence(discord_client, &presence));
         match update {
-            Some(Ok(())) => last_presence = Some(presence),
+            Some(Ok(())) => {
+                last_presence = Some(presence);
+                last_update_at = Some(Instant::now());
+            }
             Some(Err(error)) => {
                 eprintln!("[wiremann-discord-rpc] could not update presence: {error}");
                 disconnect(&mut client, &mut last_presence);
+                last_update_at = None;
                 retry_at = Instant::now() + Duration::from_secs(5);
             }
             None => continue,

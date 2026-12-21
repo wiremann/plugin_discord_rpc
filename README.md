@@ -14,8 +14,9 @@ it does not use a bot token or send playback data to a web service.
 
 The presence includes the track title, artist, album when available, and
 playback progress. Paused playback remains visible without a running timer;
-stopped playback clears the presence. The Application ID is stored in
-Wiremann's user configuration directory.
+stopped playback clears the presence. The plugin initializes from the current
+playback snapshot and reconnects automatically if Discord restarts. The
+Application ID is stored in Wiremann's user configuration directory.
 
 ## Building and releases
 
