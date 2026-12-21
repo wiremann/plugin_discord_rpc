@@ -1,0 +1,296 @@
+name: Build plugin release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      wiremann_version:
+        description: Stable Wiremann version (blank selects latest)
+        required: false
+        type: string
+  repository_dispatch:
+    types: [wiremann_release]
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-release:
+    runs-on: ubuntu-24.04
+    outputs:
+      wiremann_tag: ${{ steps.resolve.outputs.wiremann_tag }}
+      wiremann_version: ${{ steps.resolve.outputs.wiremann_version }}
+      plugin_version: ${{ steps.resolve.outputs.plugin_version }}
+      plugin_id: ${{ steps.resolve.outputs.plugin_id }}
+      library_name: ${{ steps.resolve.outputs.library_name }}
+    steps:
+      - name: Download plugin source archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          archive_url="$(python3 -c 'import os, urllib.parse; print("https://api.github.com/repos/" + os.environ["REPOSITORY"] + "/tarball/" + urllib.parse.quote(os.environ["REF_NAME"], safe=""))')"
+          curl --fail --location --retry 3 \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
+            "$archive_url" --output plugin-source.tar.gz
+          mkdir -p plugin-source
+          tar -xzf plugin-source.tar.gz \
+            --strip-components=1 -C plugin-source
+          rm plugin-source.tar.gz
+      - id: resolve
+        env:
+          REQUESTED_VERSION: ${{ inputs.wiremann_version || github.event.client_payload.wiremann_version }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_VERSION" ]]; then
+            tag="v${REQUESTED_VERSION#v}"
+          else
+            tag="$(curl --fail --silent --show-error https://api.github.com/repos/wiremann/wiremann/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')"
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="${tag#v}"
+          metadata="$(python3 - <<'PY'
+          import pathlib, tomllib
+          manifest = tomllib.loads(pathlib.Path("plugin-source/plugin/Cargo.toml").read_text())
+          package = manifest["package"]
+          library = manifest["lib"]
+          print(package["version"])
+          print(library["name"])
+          PY
+          )"
+          plugin_version="$(printf '%s\n' "$metadata" | sed -n '1p')"
+          library_name="$(printf '%s\n' "$metadata" | sed -n '2p')"
+          plugin_id="$(sed -n 's/^id = "\(.*\)"/\1/p' plugin-source/plugin/wiremann-plugin.toml)"
+          [[ -n "$plugin_id" && -n "$library_name" ]]
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            [[ "$REF_TYPE" == "tag" && "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ "${REF_NAME#v}" == "$plugin_version" ]]
+          fi
+          {
+            echo "wiremann_tag=$tag"
+            echo "wiremann_version=$version"
+            echo "plugin_version=$plugin_version"
+            echo "plugin_id=$plugin_id"
+            echo "library_name=$library_name"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+          - target: aarch64-pc-windows-msvc
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Download plugin source archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          archive_url="$(python3 -c 'import os, urllib.parse; print("https://api.github.com/repos/" + os.environ["REPOSITORY"] + "/tarball/" + urllib.parse.quote(os.environ["REF_NAME"], safe=""))')"
+          curl --fail --location --retry 3 \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
+            "$archive_url" --output plugin-source.tar.gz
+          mkdir -p plugin-source
+          tar -xzf plugin-source.tar.gz \
+            --strip-components=1 -C plugin-source
+          rm plugin-source.tar.gz
+      - name: Read the Wiremann release ABI and install its Rust toolchain
+        id: abi
+        env:
+          TARGET: ${{ matrix.target }}
+          WIREMANN_TAG: ${{ needs.resolve-release.outputs.wiremann_tag }}
+          WIREMANN_VERSION: ${{ needs.resolve-release.outputs.wiremann_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://github.com/wiremann/wiremann/releases/download/v${WIREMANN_VERSION}/plugin-abi-${TARGET}.json" \
+            --output "$RUNNER_TEMP/plugin-abi.json"
+          curl --fail --location --retry 3 \
+            "https://raw.githubusercontent.com/wiremann/wiremann/${WIREMANN_TAG}/Cargo.lock" \
+            --output plugin-source/plugin/Cargo.lock
+          toolchain="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["rust_toolchain"])' "$RUNNER_TEMP/plugin-abi.json")"
+          abi_revision="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["abi_revision"])' "$RUNNER_TEMP/plugin-abi.json")"
+          echo "wiremann_tag=$WIREMANN_TAG" >> "$GITHUB_OUTPUT"
+          echo "wiremann_version=$WIREMANN_VERSION" >> "$GITHUB_OUTPUT"
+          echo "abi_revision=$abi_revision" >> "$GITHUB_OUTPUT"
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup default "$toolchain"
+          rustup target add "$TARGET"
+          sed -i.bak -E \
+            "s|(wiremann-plugin-api = \\{ git = \"https://github.com/wiremann/wiremann\", tag = \")v[0-9]+\\.[0-9]+\\.[0-9]+|\1${WIREMANN_TAG}|" \
+            plugin-source/plugin/Cargo.toml
+          rm -f plugin-source/plugin/Cargo.toml.bak
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libasound2-dev pkg-config libxkbcommon-dev \
+            libxkbcommon-x11-dev libx11-xcb-dev libfontconfig1-dev libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev libdbus-1-dev \
+            libxcb-randr0-dev libx11-dev squashfs-tools
+      - name: Build plugin independently and verify its ABI
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          LIBRARY_NAME: ${{ needs.resolve-release.outputs.library_name }}
+          ABI_REVISION: ${{ steps.abi.outputs.abi_revision }}
+          WIREMANN_VERSION: ${{ steps.abi.outputs.wiremann_version }}
+          RUNNER_OS: ${{ runner.os }}
+        run: |
+          set -euo pipefail
+          python_cmd=python3
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            python_cmd=python
+          fi
+          extension=so
+          case "$TARGET" in
+            *apple-darwin) extension=dylib ;;
+            *windows-msvc) extension=dll ;;
+          esac
+          sed -i.bak \
+            -e "s/__TARGET__/$TARGET/" \
+            -e "s/__ABI_REVISION__/$ABI_REVISION/" \
+            -e "s/__EXTENSION__/$extension/" \
+            plugin-source/plugin/wiremann-plugin.toml
+          rm -f plugin-source/plugin/wiremann-plugin.toml.bak
+          cargo build --manifest-path plugin-source/plugin/Cargo.toml \
+            --release --target "$TARGET"
+          "$python_cmd" - "$RUNNER_TEMP/plugin-abi.json" \
+            "plugin-source/plugin/target/$TARGET/release/build" <<'PY'
+          import ast
+          import json
+          import pathlib
+          import re
+          import sys
+
+          expected = json.load(open(sys.argv[1], encoding="utf-8"))
+          build_dirs = pathlib.Path(sys.argv[2])
+          records = list(build_dirs.glob("wiremann-plugin-api/*/out/plugin_build_info.rs"))
+          if len(records) != 1:
+              raise SystemExit(f"expected one API build-info file, found {len(records)}")
+          source = records[0].read_text(encoding="utf-8")
+          values = {}
+          for key in ("API_VERSION", "ABI_REVISION", "BUILD_HASH", "TARGET_TRIPLE", "RUSTC_VERSION", "GPUI_BUILD_ID"):
+              match = re.search(rf"pub const {key}: [^=]+ = (.+);", source)
+              if match is None:
+                  raise SystemExit(f"missing {key} in {records[0]}")
+              raw = match.group(1)
+              values[key] = int(raw, 0) if key in ("API_VERSION", "ABI_REVISION", "BUILD_HASH") else ast.literal_eval(raw)
+
+          expected_hash = expected["build_hash"]
+          expected_hash = int(expected_hash, 0) if isinstance(expected_hash, str) else int(expected_hash)
+          expected_rustc = expected["rustc_version"].replace("\\n", "\n")
+          actual = {
+              "api_version": values["API_VERSION"],
+              "abi_revision": values["ABI_REVISION"],
+              "build_hash": values["BUILD_HASH"],
+              "target": values["TARGET_TRIPLE"],
+              "rustc_version": values["RUSTC_VERSION"],
+              "gpui_build_id": values["GPUI_BUILD_ID"],
+          }
+          expected["build_hash"] = expected_hash
+          expected["rustc_version"] = expected_rustc
+          mismatches = [key for key, value in actual.items() if expected.get(key) != value]
+          if mismatches:
+              raise SystemExit("built plugin ABI differs from Wiremann release: " + ", ".join(mismatches))
+          PY
+          cp "$RUNNER_TEMP/plugin-abi.json" plugin-abi.json
+          mkdir -p package/lib
+          cp plugin-source/plugin/wiremann-plugin.toml package/
+          library_name="lib${LIBRARY_NAME}.$extension"
+          if [[ "$TARGET" == *windows-msvc ]]; then
+            library_name="${LIBRARY_NAME}.dll"
+          fi
+          cp "plugin-source/plugin/target/$TARGET/release/$library_name" package/lib/
+          cp plugin-abi.json package/
+          package_files=(wiremann-plugin.toml plugin-abi.json lib)
+          if [[ -f plugin-source/plugin/icon.png ]]; then
+            cp plugin-source/plugin/icon.png package/icon.png
+            package_files+=(icon.png)
+          fi
+          tar -czf "plugin-${{ needs.resolve-release.outputs.plugin_version }}-wiremann-${{ needs.resolve-release.outputs.wiremann_version }}-${TARGET}.tar.gz" \
+            -C package "${package_files[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugin-${{ matrix.target }}
+          path: plugin-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [resolve-release, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create checksums and publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_VERSION: ${{ needs.resolve-release.outputs.plugin_version }}
+          WIREMANN_VERSION: ${{ needs.resolve-release.outputs.wiremann_version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum plugin-*.tar.gz > SHA256SUMS
+          tag="wiremann-v${WIREMANN_VERSION}-plugin-v${PLUGIN_VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" plugin-*.tar.gz SHA256SUMS --clobber
+          else
+            gh release create "$tag" plugin-*.tar.gz SHA256SUMS \
+              --title "Plugin v${PLUGIN_VERSION} for Wiremann v${WIREMANN_VERSION}" \
+              --notes "Native plugin build for Wiremann v${WIREMANN_VERSION}."
+          fi
+      - name: Download plugin source archive for catalog updater
+        if: github.repository != 'wiremann/plugin_template'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          archive_url="$(python3 -c 'import os, urllib.parse; print("https://api.github.com/repos/" + os.environ["REPOSITORY"] + "/tarball/" + urllib.parse.quote(os.environ["REF_NAME"], safe=""))')"
+          curl --fail --location --retry 3 \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
+            "$archive_url" --output plugin-source.tar.gz
+          mkdir -p plugin-source
+          tar -xzf plugin-source.tar.gz \
+            --strip-components=1 -C plugin-source
+          rm plugin-source.tar.gz
+      - name: Update plugin registry catalog
+        if: github.repository != 'wiremann/plugin_template'
+        env:
+          PLUGIN_REGISTRY_TOKEN: ${{ secrets.PLUGIN_REGISTRY_TOKEN }}
+          PLUGIN_SOURCE: community
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PLUGIN_VERSION: ${{ needs.resolve-release.outputs.plugin_version }}
+          WIREMANN_VERSION: ${{ needs.resolve-release.outputs.wiremann_version }}
+        run: python3 plugin-source/scripts/update_catalog.py
