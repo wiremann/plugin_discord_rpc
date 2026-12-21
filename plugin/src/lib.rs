@@ -232,6 +232,10 @@ impl Render for DiscordRpcView {
                 "Share your current Wiremann track through Discord's desktop IPC.",
                 &theme,
             ))
+            .child(components::muted_label(
+                "Application IDs are 17–20 digits and can be copied from the Discord Developer Portal.",
+                &theme,
+            ))
             .child(
                 PluginTextInput::new(&self.input, "discord-rpc-application-id", theme)
                     .placeholder("Discord Application ID"),
@@ -450,8 +454,14 @@ fn run_worker(
                     }
                     PluginEvent::PlaybackStateChanged { state } => {
                         playback_state = state;
-                        if state == PlaybackState::Stopped {
-                            active_track = None;
+                        match state {
+                            PlaybackState::Playing => {
+                                if let Some(active) = active_track.as_mut() {
+                                    active.observed_at_unix_seconds = unix_timestamp();
+                                }
+                            }
+                            PlaybackState::Stopped => active_track = None,
+                            PlaybackState::Paused => {}
                         }
                     }
                     PluginEvent::PlaybackProgress {
@@ -495,6 +505,9 @@ fn run_worker(
             clear_presence(&mut client, &mut last_presence);
             continue;
         }
+        let Some(active) = active_track.as_ref() else {
+            continue;
+        };
 
         if client.is_none() && Instant::now() >= retry_at {
             let mut candidate = DiscordIpcClient::new(application_id.as_str());
