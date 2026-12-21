@@ -16,8 +16,8 @@ use discord_rich_presence::{
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use wiremann_plugin_api::{
-    PlaybackState, Plugin, PluginAbiInfo, PluginActivation, PluginError, PluginEvent,
-    TrackMetadata, catch_plugin_panic,
+    PlaybackSnapshot, PlaybackState, Plugin, PluginAbiInfo, PluginActivation, PluginError,
+    PluginEvent, TrackMetadata, catch_plugin_panic,
     gpui::{
         App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, WeakEntity,
         Window,
@@ -38,6 +38,7 @@ struct PluginRuntime {
 }
 
 enum WorkerMessage {
+    InitialSnapshot(PlaybackSnapshot),
     Event(PluginEvent),
     Stop,
 }
@@ -78,7 +79,7 @@ impl Plugin for DiscordRpcPlugin {
     fn on_enable(
         &self,
         activation: PluginActivation,
-        _host: wiremann_plugin_api::PluginHost,
+        host: wiremann_plugin_api::PluginHost,
     ) -> Result<(), PluginError> {
         catch_plugin_panic("enable", || {
             let mut runtime = lock(&self.runtime);
@@ -86,6 +87,7 @@ impl Plugin for DiscordRpcPlugin {
                 return Err(PluginError::new("Discord RPC worker is already running"));
             }
             let (sender, receiver) = mpsc::sync_channel(64);
+            let snapshot_sender = sender.clone();
             let state = Arc::clone(&self.state);
             let join = thread::Builder::new()
                 .name("discord-rpc-plugin".to_owned())
@@ -94,6 +96,30 @@ impl Plugin for DiscordRpcPlugin {
                     PluginError::new(format!("could not start Discord RPC worker: {error}"))
                 })?;
             *runtime = Some(PluginRuntime { sender, join });
+            drop(runtime);
+            let playback = host.playback();
+            if let Err(error) = host.spawn_background_async(
+                "discord-rpc-playback-snapshot",
+                move |context| async move {
+                    let snapshot = match playback.snapshot().await {
+                        Ok(snapshot) => snapshot,
+                        Err(error) => {
+                            if !context.is_cancelled() {
+                                eprintln!(
+                                    "[wiremann-discord-rpc] could not read initial playback state: {error}"
+                                );
+                            }
+                            return;
+                        }
+                    };
+                    if context.is_cancelled() {
+                        return;
+                    }
+                    let _ = snapshot_sender.try_send(WorkerMessage::InitialSnapshot(snapshot));
+                },
+            ) {
+                eprintln!("[wiremann-discord-rpc] could not request initial playback state: {error}");
+            }
             Ok(())
         })?
     }
@@ -389,6 +415,7 @@ fn run_worker(
     let mut connected_application_id = String::new();
     let mut last_presence: Option<Presence> = None;
     let mut retry_at = Instant::now();
+    let mut saw_playback_event = false;
 
     loop {
         if activation.is_cancelled() {
@@ -397,42 +424,59 @@ fn run_worker(
 
         match receiver.recv_timeout(Duration::from_secs(1)) {
             Ok(WorkerMessage::Stop) => break,
-            Ok(WorkerMessage::Event(event)) => match event {
-                PluginEvent::TrackChanged { track } => {
-                    active_track = Some(ActiveTrack {
-                        metadata: track,
-                        position: Duration::ZERO,
-                        observed_at_unix_seconds: unix_timestamp(),
-                    });
+            Ok(WorkerMessage::InitialSnapshot(snapshot)) => {
+                if !saw_playback_event {
+                    playback_state = snapshot.state;
+                    active_track = if snapshot.state == PlaybackState::Stopped {
+                        None
+                    } else {
+                        snapshot.current_track.map(|metadata| ActiveTrack {
+                            metadata,
+                            position: snapshot.position,
+                            observed_at_unix_seconds: unix_timestamp(),
+                        })
+                    };
                 }
-                PluginEvent::PlaybackStateChanged { state } => {
-                    playback_state = state;
-                    if state == PlaybackState::Stopped {
-                        active_track = None;
-                    }
-                }
-                PluginEvent::PlaybackProgress {
-                    track,
-                    position,
-                    observed_at_unix_seconds,
-                } => {
-                    let is_new_track = active_track
-                        .as_ref()
-                        .is_none_or(|active| active.metadata.key != track.key);
-                    if is_new_track {
+            }
+            Ok(WorkerMessage::Event(event)) => {
+                saw_playback_event = true;
+                match event {
+                    PluginEvent::TrackChanged { track } => {
                         active_track = Some(ActiveTrack {
-                            metadata: track.clone(),
-                            position,
-                            observed_at_unix_seconds,
+                            metadata: track,
+                            position: Duration::ZERO,
+                            observed_at_unix_seconds: unix_timestamp(),
                         });
-                    } else if let Some(active) = active_track.as_mut() {
-                        active.metadata = track;
-                        active.position = position;
-                        active.observed_at_unix_seconds = observed_at_unix_seconds;
                     }
+                    PluginEvent::PlaybackStateChanged { state } => {
+                        playback_state = state;
+                        if state == PlaybackState::Stopped {
+                            active_track = None;
+                        }
+                    }
+                    PluginEvent::PlaybackProgress {
+                        track,
+                        position,
+                        observed_at_unix_seconds,
+                    } => {
+                        let is_new_track = active_track
+                            .as_ref()
+                            .is_none_or(|active| active.metadata.key != track.key);
+                        if is_new_track {
+                            active_track = Some(ActiveTrack {
+                                metadata: track.clone(),
+                                position,
+                                observed_at_unix_seconds,
+                            });
+                        } else if let Some(active) = active_track.as_mut() {
+                            active.metadata = track;
+                            active.position = position;
+                            active.observed_at_unix_seconds = observed_at_unix_seconds;
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -444,24 +488,11 @@ fn run_worker(
             retry_at = Instant::now();
         }
 
-        let Some(active) = active_track.as_ref() else {
-            if client.is_some() && last_presence.take().is_some()
-                && let Some(client) = client.as_mut()
-                && let Err(error) = client.clear_activity()
-            {
-                eprintln!("[wiremann-discord-rpc] could not clear presence: {error}");
-                disconnect(&mut client, &mut last_presence);
-            }
-            continue;
-        };
-        if playback_state == PlaybackState::Stopped || application_id.is_empty() {
-            if client.is_some() && last_presence.take().is_some()
-                && let Some(client) = client.as_mut()
-                && let Err(error) = client.clear_activity()
-            {
-                eprintln!("[wiremann-discord-rpc] could not clear presence: {error}");
-                disconnect(&mut client, &mut last_presence);
-            }
+        if active_track.is_none()
+            || playback_state == PlaybackState::Stopped
+            || application_id.is_empty()
+        {
+            clear_presence(&mut client, &mut last_presence);
             continue;
         }
 
@@ -480,20 +511,21 @@ fn run_worker(
             }
         }
 
-        let Some(discord_client) = client.as_mut() else {
-            continue;
-        };
         let presence = make_presence(active, playback_state);
         if last_presence.as_ref() == Some(&presence) {
             continue;
         }
-        match set_presence(discord_client, &presence) {
-            Ok(()) => last_presence = Some(presence),
-            Err(error) => {
+        let update = client
+            .as_mut()
+            .map(|discord_client| set_presence(discord_client, &presence));
+        match update {
+            Some(Ok(())) => last_presence = Some(presence),
+            Some(Err(error)) => {
                 eprintln!("[wiremann-discord-rpc] could not update presence: {error}");
                 disconnect(&mut client, &mut last_presence);
                 retry_at = Instant::now() + Duration::from_secs(5);
             }
+            None => continue,
         }
     }
 
@@ -555,6 +587,23 @@ fn set_presence(client: &mut DiscordIpcClient, presence: &Presence) -> Result<()
     client
         .set_activity(activity)
         .map_err(|error| error.to_string())
+}
+
+fn clear_presence(
+    client: &mut Option<DiscordIpcClient>,
+    last_presence: &mut Option<Presence>,
+) {
+    if last_presence.take().is_none() {
+        return;
+    }
+    let result = match client.as_mut() {
+        Some(client) => client.clear_activity(),
+        None => return,
+    };
+    if let Err(error) = result {
+        eprintln!("[wiremann-discord-rpc] could not clear presence: {error}");
+        disconnect(client, last_presence);
+    }
 }
 
 fn disconnect(client: &mut Option<DiscordIpcClient>, last_presence: &mut Option<Presence>) {
