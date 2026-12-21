@@ -8,6 +8,7 @@ name = "wiremann_discord_rpc_plugin"
 crate-type = ["cdylib"]
 
 [dependencies]
+async-channel = "2.5.0"
 discord-rich-presence = "1.1.0"
 directories = "6.0.0"
 serde = { version = "1.0.228", features = ["derive"] }
