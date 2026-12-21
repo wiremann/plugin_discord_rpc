@@ -1,10 +1,11 @@
-id = "org.example.wiremann-plugin"
-name = "Example Wiremann plugin"
+id = "org.wiremann.discord-rpc"
+name = "Discord Rich Presence"
 version = "0.1.0"
-author = "Plugin author"
-description = "A native Wiremann plugin"
+author = "Wiremann"
+description = "Show the current Wiremann track in Discord Rich Presence."
+action_label = "Configure Discord RPC"
 api_version = 1
 abi_revision = __ABI_REVISION__
 target = "__TARGET__"
-library = "lib/libwiremann_plugin_template.__EXTENSION__"
-events = ["track_changed", "playback_state_changed"]
+library = "lib/libwiremann_discord_rpc_plugin.__EXTENSION__"
+events = ["track_changed", "playback_state_changed", "playback_progress"]
