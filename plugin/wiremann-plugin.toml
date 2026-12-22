@@ -1,6 +1,6 @@
 id = "org.wiremann.discord-rpc"
 name = "Discord Rich Presence"
-version = "0.1.0"
+version = "1.0.0"
 author = "Wiremann"
 description = "Show the current Wiremann track in Discord Rich Presence."
 icon = "icon.png"
