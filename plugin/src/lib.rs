@@ -26,6 +26,7 @@ use wiremann_plugin_api::{
 };
 
 const PLUGIN_ID: &str = "org.wiremann.discord-rpc";
+const DEFAULT_APPLICATION_ID: &str = "1584936627028099084";
 const PRESENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
 struct DiscordRpcPlugin {
@@ -50,9 +51,17 @@ struct PluginState {
     view: Mutex<Option<WeakEntity<DiscordRpcView>>>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct PluginConfig {
     application_id: String,
+}
+
+impl Default for PluginConfig {
+    fn default() -> Self {
+        Self {
+            application_id: DEFAULT_APPLICATION_ID.to_owned(),
+        }
+    }
 }
 
 struct ActiveTrack {
@@ -176,9 +185,11 @@ impl Plugin for DiscordRpcPlugin {
                 input,
                 state: Arc::clone(&self.state),
                 status: if config.application_id.is_empty() {
-                    "Create a Discord application and paste its Application ID.".to_owned()
+                    "Enter a Discord Application ID to enable Rich Presence.".to_owned()
+                } else if config.application_id == DEFAULT_APPLICATION_ID {
+                    "Using the Wiremann Discord application. Keep Discord open.".to_owned()
                 } else {
-                    "Application ID saved. Keep the Discord desktop client open.".to_owned()
+                    "Using a custom Application ID. Keep Discord open.".to_owned()
                 },
             });
             *lock(&self.state.view) = Some(view.downgrade());
@@ -234,7 +245,7 @@ impl Render for DiscordRpcView {
                 &theme,
             ))
             .child(components::muted_label(
-                "Application IDs are 17–20 digits and can be copied from the Discord Developer Portal.",
+                "Uses Wiremann's Discord application by default. Enter another Application ID only to override it.",
                 &theme,
             ))
             .child(
@@ -258,14 +269,14 @@ impl Render for DiscordRpcView {
             )))
             .child(components::button(
                 "clear-discord-rpc-settings",
-                "Clear Application ID",
+                "Use Wiremann default",
                 &theme,
                 move |_, _, cx| {
                     persist_from_ui(
                         Arc::clone(&state),
                         clear_input.clone(),
                         clear_entity.clone(),
-                        String::new(),
+                        DEFAULT_APPLICATION_ID.to_owned(),
                         cx,
                     );
                 },
@@ -313,13 +324,22 @@ fn persist_from_ui(
                                 input.update(cx, |input, cx| {
                                     input.set_value(application_id, cx);
                                 });
-                                view.status =
-                                    "Application ID saved. Keep the Discord desktop client open."
-                                        .to_owned();
+                                view.status = if view.input.read(cx).value()
+                                    == DEFAULT_APPLICATION_ID
+                                {
+                                    "Using the Wiremann Discord application. Keep Discord open."
+                                        .to_owned()
+                                } else {
+                                    "Custom Application ID saved. Keep Discord open.".to_owned()
+                                };
                             }
                             Ok(false) => {
-                                input.update(cx, |input, cx| input.set_value("", cx));
-                                view.status = "Application ID cleared.".to_owned();
+                                input.update(cx, |input, cx| {
+                                    input.set_value(DEFAULT_APPLICATION_ID, cx);
+                                });
+                                view.status =
+                                    "Using the Wiremann Discord application. Keep Discord open."
+                                        .to_owned();
                             }
                             Err(error) => {
                                 view.status = format!("Could not save settings: {error}");
@@ -362,8 +382,8 @@ fn load_config() -> Result<PluginConfig, PluginError> {
 
 fn save_config(state: &PluginState, application_id: String) -> Result<bool, String> {
     let path = config_path().map_err(|error| error.message)?;
-    let configured = !application_id.is_empty();
-    if configured {
+    let is_custom = !application_id.is_empty() && application_id != DEFAULT_APPLICATION_ID;
+    if is_custom {
         let parent = path
             .parent()
             .ok_or_else(|| "could not determine the plugin settings directory".to_owned())?;
@@ -385,7 +405,7 @@ fn save_config(state: &PluginState, application_id: String) -> Result<bool, Stri
         }
         *lock(&state.config) = PluginConfig::default();
     }
-    Ok(configured)
+    Ok(is_custom)
 }
 
 fn config_path() -> Result<PathBuf, PluginError> {

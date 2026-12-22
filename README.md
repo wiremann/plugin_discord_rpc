@@ -6,17 +6,17 @@ it does not use a bot token or send playback data to a web service.
 
 ## Setup
 
-1. In the [Discord Developer Portal](https://discord.com/developers/applications),
-   create an application and copy its Application ID.
-2. Enable the plugin in Wiremann and open **Configure Discord RPC**.
-3. Paste the Application ID and save it. Keep the Discord desktop client open
-   while using Wiremann.
+1. Enable the plugin in Wiremann and open **Configure Discord RPC**.
+2. Keep the Discord desktop client open while using Wiremann.
+
+The plugin uses Wiremann's Discord application by default. You can optionally
+enter another application's ID in the plugin settings to override it.
 
 The presence includes the track title, artist, album when available, and
 playback progress. Paused playback remains visible without a running timer;
 stopped playback clears the presence. The plugin initializes from the current
-playback snapshot and reconnects automatically if Discord restarts. The
-Application ID is stored in Wiremann's user configuration directory.
+playback snapshot and reconnects automatically if Discord restarts. Custom
+Application IDs are stored in Wiremann's user configuration directory.
 
 ## Building and releases
 
