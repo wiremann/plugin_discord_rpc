@@ -3,6 +3,7 @@ name = "Discord Rich Presence"
 version = "0.1.0"
 author = "Wiremann"
 description = "Show the current Wiremann track in Discord Rich Presence."
+icon = "icon.png"
 action_label = "Configure Discord RPC"
 api_version = 1
 abi_revision = __ABI_REVISION__
