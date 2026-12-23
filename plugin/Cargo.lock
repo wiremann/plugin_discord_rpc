@@ -1050,6 +1050,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "directories"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16f5094c54661b38d03bd7e50df373292118db60b585c08a411c6d840017fe7d"
+dependencies = [
+ "dirs-sys 0.5.0",
+]
+
+[[package]]
 name = "dirs"
 version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1088,6 +1097,21 @@ dependencies = [
  "option-ext",
  "redox_users 0.5.3",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "discord-rich-presence"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52792f3c48f70b2f35735e1496e44debb0bf2d5bb2cbddf3bf1709507a6f53d7"
+dependencies = [
+ "log",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "serde_repr",
+ "thiserror 2.0.21",
+ "uuid 0.8.2",
 ]
 
 [[package]]
@@ -1838,7 +1862,7 @@ dependencies = [
  "taffy",
  "thiserror 2.0.21",
  "usvg",
- "uuid",
+ "uuid 1.29.3",
  "waker-fn",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -5340,6 +5364,15 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "uuid"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc5cf98d8186244414c848017f0e2676b3fcb46807f6668a97dfe67359a3c4b7"
+dependencies = [
+ "getrandom 0.2.17",
+]
+
+[[package]]
+name = "uuid"
 version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
@@ -6275,6 +6308,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wiremann-discord-rpc-plugin"
+version = "1.0.0"
+dependencies = [
+ "async-channel 2.5.0",
+ "directories",
+ "discord-rich-presence",
+ "serde",
+ "serde_json",
+ "wiremann-plugin-api",
+]
+
+[[package]]
 name = "wiremann-plugin-api"
 version = "0.1.0"
 source = "git+https://github.com/wiremann/wiremann?tag=v0.5.0#8ac646e8264966162a1f5b5a4c9b7dcfb7ed288d"
@@ -6286,13 +6331,6 @@ dependencies = [
  "smol",
  "toml",
  "wgpui-motion",
-]
-
-[[package]]
-name = "wiremann-plugin-template"
-version = "0.1.0"
-dependencies = [
- "wiremann-plugin-api",
 ]
 
 [[package]]
@@ -6450,7 +6488,7 @@ dependencies = [
  "serde_repr",
  "tracing",
  "uds_windows",
- "uuid",
+ "uuid 1.29.3",
  "windows-sys 0.61.2",
  "winnow",
  "zbus_macros",

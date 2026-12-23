@@ -1,41 +1,30 @@
-# Wiremann native plugin template
+# Wiremann Discord Rich Presence plugin
 
-Use this repository as the starting point for a native Wiremann plugin
-repository. The plugin depends on `wiremann-plugin-api` from the Wiremann Git
-repository. The included workflow builds the plugin independently against the
-selected Wiremann release's API revision, Rust toolchain and dependency lock.
-It packages one archive per supported target and publishes a GitHub Release
-tagged for both plugin and Wiremann versions.
+This native plugin displays the track currently playing in Wiremann as Discord
+Rich Presence. It connects to the Discord desktop client's local IPC interface;
+it does not use a bot token or send playback data to a web service.
 
-1. Create a new repository from this template, or copy its contents into one.
-2. Replace the template plugin ID, display metadata, crate name and event list
-   in `plugin/`.
-3. Enable GitHub's template repository option if you want others to create
-   plugins from your customized starter.
-4. Add a fine-grained personal access token as the repository secret
-   `PLUGIN_REGISTRY_TOKEN`. Give it **Contents: Read and write** access only to
-   `wiremann/plugin-registry`.
-5. Push a `vX.Y.Z` tag matching the plugin crate version in `plugin/Cargo.toml`,
-   or manually run **Build plugin release**. The workflow can also be triggered
-   with `repository_dispatch` event `wiremann_release`.
+## Setup
 
-The workflow builds only this plugin repository; it does not copy the plugin
-into the Wiremann workspace. It selects the matching `wiremann-plugin-api` Git
-tag, seeds dependency resolution from that Wiremann release's lockfile and
-verifies the compiled ABI fingerprint against the release metadata. Plugins
-must not add a direct GPUI dependency; use the API crate's GPUI re-export for
-UI.
+1. Enable the plugin in Wiremann and open **Configure Discord RPC**.
+2. Keep the Discord desktop client open while using Wiremann.
 
-Release assets are named with the Wiremann version, plugin version and Rust
-target. After publishing, the workflow uses the package manifests, ABI data and
-checksums to update the plugin's entry in `wiremann/plugin-registry/catalog.json`.
-The template repository itself skips catalog updates; plugins created from it
-are listed as community plugins. ListenBrainz is listed as an official plugin.
-When updating an existing plugin version, artifacts for older Wiremann releases
-are retained. A new plugin version replaces its previous catalog artifacts.
+The plugin uses Wiremann's Discord application by default. You can optionally
+enter another application's ID in the plugin settings to override it.
 
-If your plugin manifest sets `icon = "icon.png"`, place that file in
-`plugin/icon.png`. The release workflow includes it in the package archive.
+The presence includes the track title, artist, album when available, and
+playback progress. Paused playback remains visible without a running timer;
+stopped playback clears the presence. The plugin initializes from the current
+playback snapshot and reconnects automatically if Discord restarts. Custom
+Application IDs are stored in Wiremann's user configuration directory.
 
-This template does not make plugins sandboxed. Installed plugins are trusted
-native code running inside Wiremann.
+## Building and releases
+
+The plugin is built independently against the matching
+`wiremann-plugin-api` revision. It uses the template repository's release
+workflow to package target-specific binaries with ABI metadata and checksums.
+Publishing a `vX.Y.Z` tag matching `plugin/Cargo.toml` releases the plugin and
+updates its catalog entry in `wiremann/plugin-registry`.
+
+The plugin is trusted native code running in the Wiremann process; it is not
+sandboxed.
