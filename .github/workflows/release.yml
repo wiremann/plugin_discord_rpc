@@ -260,10 +260,11 @@ jobs:
           cd dist
           sha256sum plugin-*.tar.gz > SHA256SUMS
           tag="wiremann-v${WIREMANN_VERSION}-plugin-v${PLUGIN_VERSION}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" plugin-*.tar.gz SHA256SUMS --clobber
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" plugin-*.tar.gz SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$tag" plugin-*.tar.gz SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" \
               --title "Plugin v${PLUGIN_VERSION} for Wiremann v${WIREMANN_VERSION}" \
               --notes "Native plugin build for Wiremann v${WIREMANN_VERSION}."
           fi
